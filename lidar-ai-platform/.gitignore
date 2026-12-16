@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+*.db
+*.sqlite3
+
+# Node / Next.js
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+frontend/build/
+.DS_Store
+*.log
+
+# Environment
+.env
+.env.local
+backend/.env
+frontend/.env.local
+
+# Generated / Uploaded Data (keep sample fixtures if tracked explicitly)
+data/uploads/*
+!data/uploads/.gitkeep
+data/exports/*
+!data/exports/.gitkeep
+data/meshes/*
+!data/meshes/.gitkeep
+models/weights/*.pt
+!models/weights/.gitkeep
