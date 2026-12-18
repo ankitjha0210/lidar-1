@@ -7,6 +7,24 @@ import {
   ScanSession,
   TerrainAnalysisResult,
 } from '@/types/lidar';
+import {
+  deleteBrowserDataset,
+  getBrowserAnalysis,
+  getBrowserCloudPayload,
+  getBrowserDataset,
+  getBrowserPointCloudPreview,
+  listBrowserDatasets,
+  renameBrowserDataset,
+  saveBrowserAnalysis,
+  saveBrowserDataset,
+} from '@/lib/browserEngine';
+import {
+  analyzeTerrainServerless,
+  buildReportJson,
+  computeMeasurementServerless,
+  detectObjectsServerless,
+  reconstructMeshServerless,
+} from '@/lib/server/spatial';
 
 const DEFAULT_API_URL = (
   process.env.NEXT_PUBLIC_API_URL || ''
@@ -116,6 +134,8 @@ async function fetchWithTimeout<T>(
   }
 }
 
+const isBrowserLocalId = (id: string) => id.startsWith('local-');
+
 export const api = {
   health: () =>
     fetchWithTimeout<{
@@ -129,11 +149,32 @@ export const api = {
     }>('/api/health', {}, 5000),
 
   // Datasets
-  listDatasets: () => fetchWithTimeout<Dataset[]>('/api/datasets'),
+  listDatasets: async () => {
+    const [remote, local] = await Promise.all([
+      fetchWithTimeout<Dataset[]>('/api/datasets'),
+      listBrowserDatasets().catch(() => [] as Dataset[]),
+    ]);
+    return [...local, ...remote].sort(
+      (a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+    );
+  },
 
-  getDataset: (id: string) => fetchWithTimeout<Dataset>(`/api/datasets/${id}`),
+  getDataset: async (id: string) => {
+    if (isBrowserLocalId(id)) {
+      const ds = await getBrowserDataset(id);
+      if (!ds) throw new ApiError('Dataset not found.', 404);
+      return ds;
+    }
+    return fetchWithTimeout<Dataset>(`/api/datasets/${id}`);
+  },
 
   uploadDataset: async (file: File, name?: string): Promise<Dataset> => {
+    // On Vercel serverless (same-origin ''), parse directly in browser + IndexedDB
+    // so large LiDAR files (>4.5 MB) never hit Vercel's serverless body limit.
+    if (getApiBaseUrl() === '') {
+      return saveBrowserDataset(file, name);
+    }
+
     const formData = new FormData();
     formData.append('file', file);
     if (name) formData.append('name', name);
@@ -153,30 +194,52 @@ export const api = {
       method: 'POST',
     }),
 
-  renameDataset: (id: string, name: string) =>
-    fetchWithTimeout<Dataset>(`/api/datasets/${id}`, {
+  renameDataset: async (id: string, name: string) => {
+    if (isBrowserLocalId(id)) {
+      const ds = await renameBrowserDataset(id, name);
+      if (!ds) throw new ApiError('Dataset not found.', 404);
+      return ds;
+    }
+    return fetchWithTimeout<Dataset>(`/api/datasets/${id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name }),
-    }),
+    });
+  },
 
-  deleteDataset: (id: string) =>
-    fetchWithTimeout<{ deleted: boolean; id: string }>(`/api/datasets/${id}`, {
+  deleteDataset: async (id: string) => {
+    if (isBrowserLocalId(id)) {
+      const deleted = await deleteBrowserDataset(id);
+      return { deleted, id };
+    }
+    return fetchWithTimeout<{ deleted: boolean; id: string }>(`/api/datasets/${id}`, {
       method: 'DELETE',
-    }),
+    });
+  },
 
-  getPointCloudPreview: (id: string, maxPoints = 150000) =>
-    fetchWithTimeout<PointCloudPreviewData>(
+  getPointCloudPreview: async (id: string, maxPoints = 150000) => {
+    if (isBrowserLocalId(id)) {
+      return getBrowserPointCloudPreview(id, maxPoints);
+    }
+    return fetchWithTimeout<PointCloudPreviewData>(
       `/api/datasets/${id}/points?max_points=${maxPoints}`,
       {},
       45000
-    ),
+    );
+  },
 
   getDownloadUrl: (id: string) => `${getApiBaseUrl()}/api/datasets/${id}/download`,
 
   // Object Detection
-  runObjectDetection: (datasetId: string, useNeural = true) =>
-    fetchWithTimeout<ObjectDetectionResult>(
+  runObjectDetection: async (datasetId: string, useNeural = true) => {
+    if (isBrowserLocalId(datasetId)) {
+      const payload = await getBrowserCloudPayload(datasetId);
+      if (!payload) throw new ApiError('Dataset not found.', 404);
+      const res = detectObjectsServerless(datasetId, payload.cloud);
+      await saveBrowserAnalysis(datasetId, { detection: res });
+      return res;
+    }
+    return fetchWithTimeout<ObjectDetectionResult>(
       `/api/datasets/${datasetId}/detect`,
       {
         method: 'POST',
@@ -184,16 +247,29 @@ export const api = {
         body: JSON.stringify({ use_neural_classifier: useNeural }),
       },
       120000
-    ),
+    );
+  },
 
-  getLatestObjectDetection: (datasetId: string) =>
-    fetchWithTimeout<ObjectDetectionResult | null>(
+  getLatestObjectDetection: async (datasetId: string) => {
+    if (isBrowserLocalId(datasetId)) {
+      const bundle = await getBrowserAnalysis(datasetId);
+      return bundle.detection ?? null;
+    }
+    return fetchWithTimeout<ObjectDetectionResult | null>(
       `/api/datasets/${datasetId}/detect`
-    ),
+    );
+  },
 
   // Terrain Analysis
-  runTerrainAnalysis: (datasetId: string, gridSize = 64) =>
-    fetchWithTimeout<TerrainAnalysisResult>(
+  runTerrainAnalysis: async (datasetId: string, gridSize = 64) => {
+    if (isBrowserLocalId(datasetId)) {
+      const payload = await getBrowserCloudPayload(datasetId);
+      if (!payload) throw new ApiError('Dataset not found.', 404);
+      const res = analyzeTerrainServerless(datasetId, payload.cloud, gridSize);
+      await saveBrowserAnalysis(datasetId, { terrain: res });
+      return res;
+    }
+    return fetchWithTimeout<TerrainAnalysisResult>(
       `/api/datasets/${datasetId}/terrain`,
       {
         method: 'POST',
@@ -201,20 +277,33 @@ export const api = {
         body: JSON.stringify({ grid_size: gridSize }),
       },
       120000
-    ),
+    );
+  },
 
-  getLatestTerrainAnalysis: (datasetId: string) =>
-    fetchWithTimeout<TerrainAnalysisResult | null>(
+  getLatestTerrainAnalysis: async (datasetId: string) => {
+    if (isBrowserLocalId(datasetId)) {
+      const bundle = await getBrowserAnalysis(datasetId);
+      return bundle.terrain ?? null;
+    }
+    return fetchWithTimeout<TerrainAnalysisResult | null>(
       `/api/datasets/${datasetId}/terrain`
-    ),
+    );
+  },
 
   // 3D Reconstruction
-  runReconstruction: (
+  runReconstruction: async (
     datasetId: string,
     method: 'poisson' | 'ball_pivoting' | 'alpha_shape' = 'poisson',
     depth = 7
-  ) =>
-    fetchWithTimeout<ReconstructionResult>(
+  ) => {
+    if (isBrowserLocalId(datasetId)) {
+      const payload = await getBrowserCloudPayload(datasetId);
+      if (!payload) throw new ApiError('Dataset not found.', 404);
+      const res = reconstructMeshServerless(datasetId, payload.cloud, method);
+      await saveBrowserAnalysis(datasetId, { reconstruction: res });
+      return res;
+    }
+    return fetchWithTimeout<ReconstructionResult>(
       `/api/datasets/${datasetId}/reconstruct`,
       {
         method: 'POST',
@@ -222,18 +311,31 @@ export const api = {
         body: JSON.stringify({ method, depth }),
       },
       120000
-    ),
+    );
+  },
 
-  getLatestReconstruction: (datasetId: string) =>
-    fetchWithTimeout<ReconstructionResult | null>(
+  getLatestReconstruction: async (datasetId: string) => {
+    if (isBrowserLocalId(datasetId)) {
+      const bundle = await getBrowserAnalysis(datasetId);
+      return bundle.reconstruction ?? null;
+    }
+    return fetchWithTimeout<ReconstructionResult | null>(
       `/api/datasets/${datasetId}/reconstruct`
-    ),
+    );
+  },
 
   // Measurements
-  listMeasurements: (datasetId: string) =>
-    fetchWithTimeout<MeasurementRecord[]>(`/api/datasets/${datasetId}/measurements`),
+  listMeasurements: async (datasetId: string) => {
+    if (isBrowserLocalId(datasetId)) {
+      const bundle = await getBrowserAnalysis(datasetId);
+      return bundle.measurements ?? [];
+    }
+    return fetchWithTimeout<MeasurementRecord[]>(
+      `/api/datasets/${datasetId}/measurements`
+    );
+  },
 
-  createMeasurement: (
+  createMeasurement: async (
     datasetId: string,
     payload: {
       measurement_type: MeasurementRecord['measurement_type'];
@@ -241,20 +343,58 @@ export const api = {
       points: Array<[number, number, number]>;
       notes?: string;
     }
-  ) =>
-    fetchWithTimeout<MeasurementRecord>(
+  ) => {
+    if (isBrowserLocalId(datasetId)) {
+      const { value, unit, is_estimated } = computeMeasurementServerless(
+        payload.measurement_type,
+        payload.points
+      );
+      const rec: MeasurementRecord = {
+        id: `local-m-${crypto.randomUUID()}`,
+        dataset_id: datasetId,
+        measurement_type: payload.measurement_type,
+        label: payload.label,
+        value,
+        unit,
+        is_estimated,
+        points: payload.points,
+        notes: payload.notes || '',
+        created_at: new Date().toISOString(),
+      };
+      const bundle = await getBrowserAnalysis(datasetId);
+      await saveBrowserAnalysis(datasetId, {
+        measurements: [rec, ...(bundle.measurements || [])],
+      });
+      return rec;
+    }
+    return fetchWithTimeout<MeasurementRecord>(
       `/api/datasets/${datasetId}/measurements`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       }
-    ),
+    );
+  },
 
-  deleteMeasurement: (measurementId: string) =>
-    fetchWithTimeout<{ deleted: boolean }>(`/api/measurements/${measurementId}`, {
+  deleteMeasurement: async (measurementId: string) => {
+    if (measurementId.startsWith('local-m-')) {
+      const all = await listBrowserDatasets();
+      for (const ds of all) {
+        const b = await getBrowserAnalysis(ds.id);
+        if (b.measurements?.some((m) => m.id === measurementId)) {
+          await saveBrowserAnalysis(ds.id, {
+            measurements: b.measurements.filter((m) => m.id !== measurementId),
+          });
+          return { deleted: true };
+        }
+      }
+      return { deleted: false };
+    }
+    return fetchWithTimeout<{ deleted: boolean }>(`/api/measurements/${measurementId}`, {
       method: 'DELETE',
-    }),
+    });
+  },
 
   // Scan Sessions
   listScanSessions: () => fetchWithTimeout<ScanSession[]>('/api/scans'),
@@ -288,8 +428,23 @@ export const api = {
     }),
 
   // Reports
-  getReportPreview: (datasetId: string) =>
-    fetchWithTimeout<Record<string, unknown>>(`/api/datasets/${datasetId}/report/json`),
+  getReportPreview: async (datasetId: string) => {
+    if (isBrowserLocalId(datasetId)) {
+      const ds = await getBrowserDataset(datasetId);
+      if (!ds) throw new ApiError('Dataset not found.', 404);
+      const b = await getBrowserAnalysis(datasetId);
+      return buildReportJson(
+        ds,
+        b.detection ?? null,
+        b.terrain ?? null,
+        b.reconstruction ?? null,
+        b.measurements ?? []
+      ) as unknown as Record<string, unknown>;
+    }
+    return fetchWithTimeout<Record<string, unknown>>(
+      `/api/datasets/${datasetId}/report/json`
+    );
+  },
 
   getReportDownloadUrl: (datasetId: string, format: 'pdf' | 'csv' | 'json') =>
     `${getApiBaseUrl()}/api/datasets/${datasetId}/report/${format}`,

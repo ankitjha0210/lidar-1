@@ -1,4 +1,3 @@
-import crypto from 'crypto';
 import {
   Dataset,
   DetectedObject,
@@ -9,6 +8,8 @@ import {
 } from '@/types/lidar';
 import { StoredPointCloud } from './store';
 import { computeBoundingBox } from './pointcloud';
+
+const newId = () => crypto.randomUUID();
 
 export function detectObjectsServerless(
   datasetId: string,
@@ -89,7 +90,7 @@ export function detectObjectsServerless(
     }
     if (Math.max(maxX - minX, maxY - minY) >= 12) {
       objects.push({
-        id: crypto.randomUUID(),
+        id: newId(),
         dataset_id: datasetId,
         category: 'Road',
         classification_method: 'geometric_heuristic',
@@ -203,7 +204,7 @@ export function detectObjectsServerless(
     }
 
     objects.push({
-      id: crypto.randomUUID(),
+      id: newId(),
       dataset_id: datasetId,
       category,
       classification_method: 'geometric_heuristic',
@@ -235,7 +236,7 @@ export function detectObjectsServerless(
 
   return {
     dataset_id: datasetId,
-    job_id: crypto.randomUUID(),
+    job_id: newId(),
     total_objects: objects.length,
     category_counts,
     model_info: {
@@ -415,7 +416,7 @@ export function analyzeTerrainServerless(
   const totalCells = rows * cols;
   return {
     dataset_id: datasetId,
-    job_id: crypto.randomUUID(),
+    job_id: newId(),
     dtm_supported: dtmSupported,
     ground_point_ratio: Number(groundRatio.toFixed(4)),
     elevation_stats: {
@@ -498,7 +499,7 @@ export function reconstructMeshServerless(
   const nTotal = Math.floor(cloud.positions.length / 3);
   return {
     dataset_id: datasetId,
-    job_id: crypto.randomUUID(),
+    job_id: newId(),
     method,
     vertex_count: Math.floor(vertices.length / 3),
     triangle_count: Math.floor(indices.length / 3),
