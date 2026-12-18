@@ -1,9 +1,9 @@
 'use client';
 
-import React from 'react';
-import { Sun, Moon, Server, Sliders, RotateCcw } from 'lucide-react';
+import React, { useState } from 'react';
+import { Sun, Moon, Server, Sliders, RotateCcw, Check } from 'lucide-react';
 import { ViewerSettings } from '@/types/lidar';
-import { API_BASE_URL, WS_BASE_URL } from '@/lib/api';
+import { getApiBaseUrl, getWsBaseUrl, setCustomApiUrl } from '@/lib/api';
 
 interface SettingsSectionProps {
   darkMode: boolean;
@@ -32,6 +32,22 @@ export function SettingsSection({
   backendOnline,
   backendInfo,
 }: SettingsSectionProps) {
+  const [apiInput, setApiInput] = useState<string>(() => getApiBaseUrl());
+  const [savedNotice, setSavedNotice] = useState(false);
+
+  const handleSaveBackendUrl = () => {
+    setCustomApiUrl(apiInput);
+    setSavedNotice(true);
+    setTimeout(() => {
+      window.location.reload();
+    }, 400);
+  };
+
+  const handleResetBackendUrl = () => {
+    setCustomApiUrl('');
+    window.location.reload();
+  };
+
   return (
     <div className="mx-auto max-w-4xl space-y-6">
       {/* Appearance */}
@@ -190,17 +206,50 @@ export function SettingsSection({
             Backend Endpoints & Runtime Status
           </h3>
         </div>
-        <div className="mt-4 space-y-2 text-xs">
+        <div className="mt-4 space-y-3 text-xs">
+          <div className="rounded-lg border border-slate-200 p-3 dark:border-slate-800">
+            <label className="block font-medium text-slate-700 dark:text-slate-200">
+              Custom Public Backend URL (for Vercel deployments)
+            </label>
+            <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+              Paste your Render / Railway / Fly.io FastAPI URL (e.g. https://terrascan-lidar-backend.onrender.com) and click Save.
+            </p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <input
+                type="url"
+                value={apiInput}
+                onChange={(e) => setApiInput(e.target.value)}
+                placeholder="https://your-backend.onrender.com"
+                className="min-w-[240px] flex-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
+              />
+              <button
+                type="button"
+                onClick={handleSaveBackendUrl}
+                className="inline-flex items-center gap-1 rounded-lg bg-cyan-600 px-3 py-1.5 font-semibold text-white hover:bg-cyan-500"
+              >
+                <Check className="h-3.5 w-3.5" />
+                {savedNotice ? 'Saved!' : 'Save & Reconnect'}
+              </button>
+              <button
+                type="button"
+                onClick={handleResetBackendUrl}
+                className="rounded-lg border border-slate-200 px-3 py-1.5 font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              >
+                Reset
+              </button>
+            </div>
+          </div>
+
           <div className="flex justify-between rounded-lg bg-slate-50 px-3 py-2 dark:bg-slate-800/60">
             <span className="text-slate-500 dark:text-slate-400">REST API URL</span>
             <code className="font-mono text-slate-800 dark:text-cyan-300">
-              {API_BASE_URL}
+              {getApiBaseUrl()}
             </code>
           </div>
           <div className="flex justify-between rounded-lg bg-slate-50 px-3 py-2 dark:bg-slate-800/60">
             <span className="text-slate-500 dark:text-slate-400">WebSocket Stream URL</span>
             <code className="font-mono text-slate-800 dark:text-cyan-300">
-              {WS_BASE_URL}
+              {getWsBaseUrl()}
             </code>
           </div>
           <div className="flex justify-between rounded-lg bg-slate-50 px-3 py-2 dark:bg-slate-800/60">

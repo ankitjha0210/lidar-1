@@ -61,14 +61,28 @@ cd ..\frontend
 npm install
 ```
 
-### 5. Start the Backend Server (Terminal 1)
+### 5. One-Click Permanent Startup & Auto-Start on Windows
+
+To run the platform permanently as detached background services (survives closing terminals and chat sessions) and automatically start on Windows logon:
+
+```powershell
+cd C:\Users\Lenovo\Desktop\abcsds\lidar-ai-platform
+.\install-autostart.ps1
+```
+
+Or manage manually:
+- Double-click **`Start-TerraScan.bat`** (or run `.\start-platform.ps1 -OpenBrowser`) to start both servers and open `http://localhost:3000`.
+- Run `.\stop-platform.ps1` to stop both services.
+- Run `.\uninstall-autostart.ps1` to remove the Windows logon task.
+
+### 6. Manual Startup (Alternative) — Backend Server (Terminal 1)
 ```powershell
 cd C:\Users\Lenovo\Desktop\abcsds\lidar-ai-platform\backend
 uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 - Interactive Swagger API Docs: `http://127.0.0.1:8000/docs`
 
-### 6. Start the Frontend Application (Terminal 2)
+### 7. Manual Startup — Frontend Application (Terminal 2)
 For development mode:
 ```powershell
 cd C:\Users\Lenovo\Desktop\abcsds\lidar-ai-platform\frontend

@@ -6,7 +6,10 @@ __pycache__/
 .venv/
 venv/
 *.db
+*.db-shm
+*.db-wal
 *.sqlite3
+data/logs/
 
 # Node / Next.js
 frontend/node_modules/

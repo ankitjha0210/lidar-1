@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: terrascan-lidar-backend
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: .
+    plan: starter
+    healthCheckPath: /api/health
+    envVars:
+      - key: DATA_DIR
+        value: /app/data
+      - key: MODELS_DIR
+        value: /app/models
+      - key: MAX_UPLOAD_MB
+        value: "500"
+    disk:
+      name: lidar-data
+      mountPath: /app/data
+      sizeGB: 5

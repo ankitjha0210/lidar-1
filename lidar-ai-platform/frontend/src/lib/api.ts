@@ -8,11 +8,51 @@ import {
   TerrainAnalysisResult,
 } from '@/types/lidar';
 
-export const API_BASE_URL =
-  process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000';
+const DEFAULT_API_URL = (
+  process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000'
+).replace(/\/+$/, '');
+
+export const STORAGE_API_URL_KEY = 'terrascan_api_url';
+
+export function getApiBaseUrl(): string {
+  if (typeof window !== 'undefined') {
+    const saved = window.localStorage.getItem(STORAGE_API_URL_KEY);
+    if (saved && saved.trim()) {
+      return saved.trim().replace(/\/+$/, '');
+    }
+  }
+  return DEFAULT_API_URL;
+}
+
+export function getWsBaseUrl(): string {
+  const apiUrl = getApiBaseUrl();
+  if (typeof window !== 'undefined') {
+    const saved = window.localStorage.getItem(STORAGE_API_URL_KEY);
+    if (saved && saved.trim()) {
+      return apiUrl.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
+    }
+  }
+  if (process.env.NEXT_PUBLIC_WS_URL) {
+    return process.env.NEXT_PUBLIC_WS_URL.replace(/\/+$/, '');
+  }
+  return apiUrl.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
+}
+
+export function setCustomApiUrl(url: string): void {
+  if (typeof window === 'undefined') return;
+  const cleaned = url.trim().replace(/\/+$/, '');
+  if (cleaned) {
+    window.localStorage.setItem(STORAGE_API_URL_KEY, cleaned);
+  } else {
+    window.localStorage.removeItem(STORAGE_API_URL_KEY);
+  }
+}
+
+export const API_BASE_URL = DEFAULT_API_URL;
 
 export const WS_BASE_URL =
-  process.env.NEXT_PUBLIC_WS_URL || 'ws://127.0.0.1:8000';
+  process.env.NEXT_PUBLIC_WS_URL ||
+  DEFAULT_API_URL.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
 
 export class ApiError extends Error {
   status: number;
@@ -32,7 +72,7 @@ async function fetchWithTimeout<T>(
   const id = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const response = await fetch(`${API_BASE_URL}${path}`, {
+    const response = await fetch(`${getApiBaseUrl()}${path}`, {
       ...options,
       signal: controller.signal,
     });
@@ -122,7 +162,7 @@ export const api = {
       45000
     ),
 
-  getDownloadUrl: (id: string) => `${API_BASE_URL}/api/datasets/${id}/download`,
+  getDownloadUrl: (id: string) => `${getApiBaseUrl()}/api/datasets/${id}/download`,
 
   // Object Detection
   runObjectDetection: (datasetId: string, useNeural = true) =>
@@ -242,5 +282,5 @@ export const api = {
     fetchWithTimeout<Record<string, unknown>>(`/api/datasets/${datasetId}/report/json`),
 
   getReportDownloadUrl: (datasetId: string, format: 'pdf' | 'csv' | 'json') =>
-    `${API_BASE_URL}/api/datasets/${datasetId}/report/${format}`,
+    `${getApiBaseUrl()}/api/datasets/${datasetId}/report/${format}`,
 };
