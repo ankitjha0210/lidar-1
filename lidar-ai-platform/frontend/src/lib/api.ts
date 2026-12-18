@@ -1,12 +1,16 @@
 import {
   Dataset,
+  DetectedObject,
   MeasurementRecord,
+  ModelRegistryStatus,
+  NaturalLanguageQueryResult,
   ObjectDetectionResult,
   PointCloudPreviewData,
   ReconstructionResult,
   ScanSession,
   TerrainAnalysisResult,
 } from '@/types/lidar';
+import { buildSceneInsightsClient, queryObjectsClient } from '@/lib/sceneQuery';
 import {
   deleteBrowserDataset,
   getBrowserAnalysis,
@@ -448,4 +452,88 @@ export const api = {
 
   getReportDownloadUrl: (datasetId: string, format: 'pdf' | 'csv' | 'json') =>
     `${getApiBaseUrl()}/api/datasets/${datasetId}/report/${format}`,
+
+  // Open-Vocabulary NL Search, Unknown Classification, 2D Vision, Models
+  getModelsStatus: () => fetchWithTimeout<ModelRegistryStatus>('/api/models'),
+
+  queryDetectedObjects: async (
+    datasetId: string,
+    query: string,
+    localObjects: DetectedObject[],
+    hasColors: boolean
+  ): Promise<NaturalLanguageQueryResult> => {
+    if (isBrowserLocalId(datasetId) || getApiBaseUrl() === '') {
+      return queryObjectsClient(localObjects, query, hasColors);
+    }
+    return fetchWithTimeout<NaturalLanguageQueryResult>(
+      `/api/datasets/${datasetId}/query`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query }),
+      }
+    );
+  },
+
+  classifyUnknownObject: async (
+    datasetId: string,
+    objectId: string,
+    category: string,
+    notes = 'Manually classified by user'
+  ): Promise<void> => {
+    if (isBrowserLocalId(datasetId) || getApiBaseUrl() === '') {
+      const bundle = await getBrowserAnalysis(datasetId);
+      if (bundle.detection) {
+        bundle.detection.objects = bundle.detection.objects.map((o) =>
+          o.id === objectId
+            ? {
+                ...o,
+                category,
+                classification_method: 'manual_user_classification',
+                is_estimated: false,
+                status_tier: 'confirmed',
+                confidence: 1.0,
+                label_note: notes,
+              }
+            : o
+        );
+        const counts: Record<string, number> = {};
+        for (const o of bundle.detection.objects) {
+          counts[o.category] = (counts[o.category] || 0) + 1;
+        }
+        bundle.detection.category_counts = counts;
+        bundle.detection.scene_understanding = buildSceneInsightsClient(
+          bundle.detection.objects
+        );
+        await saveBrowserAnalysis(datasetId, { detection: bundle.detection });
+      }
+      return;
+    }
+
+    await fetchWithTimeout(`/api/objects/${objectId}/classify`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ category, notes }),
+    });
+  },
+
+  segment2dImage: async (file: File, prompts: string, confidence = 0.15) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('prompts', prompts);
+    formData.append('confidence', String(confidence));
+    return fetchWithTimeout<{
+      modality: string;
+      model_used: string;
+      image_size: [number, number];
+      detections: Array<{
+        label: string;
+        confidence: number;
+        modality: string;
+        bbox_px: [number, number, number, number];
+      }>;
+      overlay_png_base64: string | null;
+      note: string;
+    }>('/api/vision/segment', { method: 'POST', body: formData }, 60000);
+  },
 };

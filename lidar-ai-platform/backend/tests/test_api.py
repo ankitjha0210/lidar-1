@@ -149,3 +149,72 @@ def test_xyz_upload_validation_and_live_scan_ingestion(client: TestClient):
         assert row.point_count == 3
 
     client.delete(f"/api/datasets/{fin_id}")
+
+
+def test_open_vocab_query_scene_understanding_models_2d_and_tracking(client: TestClient):
+    # 1. Model registry check
+    r_mod = client.get("/api/models")
+    assert r_mod.status_code == 200
+    assert "hardware" in r_mod.json()
+    assert len(r_mod.json()["models"]) >= 5
+
+    # 2. Forest canopy landscape detection + NL query
+    r_for = client.post("/api/datasets/sample/forest_canopy")
+    assert r_for.status_code == 200
+    fid = r_for.json()["id"]
+
+    r_det = client.post(f"/api/datasets/{fid}/detect", json={"use_neural_classifier": True})
+    assert r_det.status_code == 200
+    det = r_det.json()
+    assert det["total_objects"] >= 5
+    assert "scene_understanding" in det
+
+    r_q = client.post(f"/api/datasets/{fid}/query", json={"query": "Find all trees"})
+    assert r_q.status_code == 200
+    assert r_q.json()["matched_count"] >= 1
+
+    # Manual classification of first object
+    first_obj_id = det["objects"][0]["id"]
+    r_cls = client.patch(
+        f"/api/objects/{first_obj_id}/classify",
+        json={"category": "Pine Tree", "notes": "Verified in test"},
+    )
+    assert r_cls.status_code == 200
+    assert r_cls.json()["category"] == "Pine Tree"
+    assert r_cls.json()["is_estimated"] is False
+
+    client.delete(f"/api/datasets/{fid}")
+
+    # 3. 2D Segmentation fallback on generated PNG
+    import io
+    from PIL import Image, ImageDraw
+
+    img = Image.new("RGB", (128, 128), (30, 30, 30))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([20, 20, 80, 80], fill=(220, 40, 40))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    r_seg = client.post(
+        "/api/vision/segment",
+        files={"file": ("scene.png", buf.getvalue(), "image/png")},
+        data={"prompts": "red vehicle, obstacle", "confidence": "0.15"},
+    )
+    assert r_seg.status_code == 200
+    assert r_seg.json()["modality"] == "2D_IMAGE_ONLY"
+
+    # 4. Multi-frame tracking (reject single frame, accept 2 frames)
+    r_t1 = client.post("/api/tracking/analyze", json={"frames": [{"objects": []}]})
+    assert r_t1.status_code == 400
+
+    r_t2 = client.post(
+        "/api/tracking/analyze",
+        json={
+            "frames": [
+                {"objects": [{"category": "Vehicle", "center": [0.0, 0.0, 0.5]}]},
+                {"objects": [{"category": "Vehicle", "center": [1.5, 0.0, 0.5]}]},
+            ]
+        },
+    )
+    assert r_t2.status_code == 200
+    assert r_t2.json()["total_tracks"] == 1
+    assert abs(r_t2.json()["tracks"][0]["total_displacement_m"] - 1.5) < 0.01

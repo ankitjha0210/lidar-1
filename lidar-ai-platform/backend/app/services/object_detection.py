@@ -8,6 +8,7 @@ import numpy as np
 
 from ..config import BASE_DIR, WEIGHTS_DIR
 from .pointcloud_io import OPEN3D_AVAILABLE, ParsedPointCloud
+from .scene_understanding import analyze_scene_relationships
 
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
@@ -82,11 +83,13 @@ def run_object_detection_pipeline(
             road_pts = np.empty((0, 3), dtype=np.float32)
 
         if len(road_pts) >= 200:
+            road_cols_arr = ground_cols[gray_mask] if ground_cols is not None else None
             r_min = np.min(road_pts, axis=0)
             r_max = np.max(road_pts, axis=0)
             r_dims = r_max - r_min
             r_center = (r_min + r_max) / 2.0
             if max(float(r_dims[0]), float(r_dims[1])) >= 12.0:
+                mean_rgb = [round(float(v), 3) for v in np.mean(road_cols_arr, axis=0)] if (ground_cols is not None and len(road_pts) > 0) else None
                 detected_objects.append(
                     {
                         "id": str(uuid.uuid4()),
@@ -94,6 +97,8 @@ def run_object_detection_pipeline(
                         "category": "Road",
                         "classification_method": "geometric_heuristic",
                         "is_estimated": True,
+                        "status_tier": "probable",
+                        "mean_rgb": mean_rgb,
                         "confidence": 0.78,
                         "center": [round(float(v), 3) for v in r_center],
                         "dimensions": [
@@ -137,6 +142,27 @@ def run_object_detection_pipeline(
                 cpts, ground_z=ground_z, cluster_colors=ccols
             )
 
+            # Unknown Object Discovery: do not invent a category when uncertain
+            if conf < 0.67 or cat == "Terrain Obstacle":
+                if conf < 0.67:
+                    cat = "Unknown Object – Requires Classification"
+                    status_tier = "unknown"
+                    note = f"Unrecognized 3D anomaly cluster (conf={conf:.2f}); manual classification recommended"
+                else:
+                    status_tier = "uncertain"
+            elif conf >= 0.83 and classifier.weights_loaded:
+                status_tier = "confirmed"
+            elif conf >= 0.78:
+                status_tier = "probable"
+            else:
+                status_tier = "uncertain"
+
+            mean_rgb = (
+                [round(float(v), 3) for v in np.mean(ccols, axis=0)]
+                if ccols is not None and len(ccols) > 0
+                else None
+            )
+
             detected_objects.append(
                 {
                     "id": str(uuid.uuid4()),
@@ -144,6 +170,8 @@ def run_object_detection_pipeline(
                     "category": cat,
                     "classification_method": method,
                     "is_estimated": True if not classifier.weights_loaded else False,
+                    "status_tier": status_tier,
+                    "mean_rgb": mean_rgb,
                     "confidence": conf,
                     "center": [round(float(v), 3) for v in center],
                     "dimensions": [round(float(v), 3) for v in dims],
@@ -159,10 +187,13 @@ def run_object_detection_pipeline(
         cat = obj["category"]
         category_counts[cat] = category_counts.get(cat, 0) + 1
 
+    scene_understanding = analyze_scene_relationships(detected_objects)
+
     return {
         "dataset_id": dataset_id,
         "total_objects": len(detected_objects),
         "category_counts": category_counts,
+        "scene_understanding": scene_understanding,
         "model_info": {
             "neural_model": "PointNetClusterClassifier (PyTorch)" if TORCH_AVAILABLE else "Unavailable",
             "geometric_pipeline": "Open3D RANSAC Ground Plane + DBSCAN 3D Clustering",

@@ -8,6 +8,7 @@ import {
 } from '@/types/lidar';
 import { StoredPointCloud } from './store';
 import { computeBoundingBox } from './pointcloud';
+import { buildSceneInsightsClient } from '@/lib/sceneQuery';
 
 const newId = () => crypto.randomUUID();
 
@@ -152,6 +153,7 @@ export function detectObjectsServerless(
     let minX = Infinity, minY = Infinity, minZ = Infinity;
     let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
     let greenHits = 0;
+    let rSum = 0, gSum = 0, bSum = 0;
 
     for (const idx of clusterIndices) {
       const x = pts[idx * 3], y = pts[idx * 3 + 1], z = pts[idx * 3 + 2];
@@ -159,6 +161,7 @@ export function detectObjectsServerless(
       if (x > maxX) maxX = x; if (y > maxY) maxY = y; if (z > maxZ) maxZ = z;
       if (cols) {
         const r = cols[idx * 3], g = cols[idx * 3 + 1], b = cols[idx * 3 + 2];
+        rSum += r; gSum += g; bSum += b;
         if (g > r * 1.1 && g > b * 1.1) greenHits++;
       }
     }
@@ -172,34 +175,48 @@ export function detectObjectsServerless(
     const horizMax = Math.max(dx, dy);
     const footprint = dx * dy;
     const greenRatio = greenHits / clusterIndices.length;
+    const meanRgb: [number, number, number] | null = cols
+      ? [
+          Number((rSum / clusterIndices.length).toFixed(3)),
+          Number((gSum / clusterIndices.length).toFixed(3)),
+          Number((bSum / clusterIndices.length).toFixed(3)),
+        ]
+      : null;
 
-    let category = 'Terrain Obstacle';
-    let confidence = 0.65;
-    let note = 'Above-ground 3D voxel cluster (estimated)';
+    let category = 'Unknown Object – Requires Classification';
+    let confidence = 0.58;
+    let statusTier: DetectedObject['status_tier'] = 'unknown';
+    let note = 'Unrecognized 3D cluster; manual classification recommended';
 
     if (dz >= 4.2 && horizMax <= 1.6) {
       category = 'Pole';
       confidence = 0.84;
+      statusTier = 'probable';
       note = 'Slender vertical linear structure (estimated)';
     } else if (dz >= 3.0 && footprint >= 18 && greenRatio < 0.35) {
       category = 'Building';
       confidence = 0.86;
+      statusTier = 'probable';
       note = 'Large rectilinear building structure (estimated)';
     } else if (dz >= 3.2 && (greenRatio > 0.22 || horizMax >= 1.8)) {
       category = 'Tree';
       confidence = greenRatio > 0.22 ? 0.85 : 0.74;
+      statusTier = confidence >= 0.78 ? 'probable' : 'uncertain';
       note = 'Elevated vegetated canopy cluster (estimated)';
     } else if (dz >= 1.1 && dz <= 3.6 && horizMax >= 2.5 && horizMax <= 11 && horizMin >= 1.3 && horizMin <= 3.8) {
       category = 'Vehicle';
       confidence = 0.8;
+      statusTier = 'probable';
       note = 'Vehicle-scale ground-level cuboid (estimated)';
     } else if (dz >= 1.1 && dz <= 2.2 && horizMax <= 1.3) {
       category = 'Person';
       confidence = 0.72;
+      statusTier = 'uncertain';
       note = 'Human-scale vertical cluster (estimated)';
     } else if (dz <= 2.5 && footprint >= 1.2) {
       category = 'Rock';
       confidence = 0.68;
+      statusTier = 'uncertain';
       note = 'Low irregular outcrop / boulder cluster (estimated)';
     }
 
@@ -209,6 +226,8 @@ export function detectObjectsServerless(
       category,
       classification_method: 'geometric_heuristic',
       is_estimated: true,
+      status_tier: statusTier,
+      mean_rgb: meanRgb,
       confidence,
       center: [
         Number(((minX + maxX) / 2).toFixed(3)),
@@ -239,6 +258,7 @@ export function detectObjectsServerless(
     job_id: newId(),
     total_objects: objects.length,
     category_counts,
+    scene_understanding: buildSceneInsightsClient(objects),
     model_info: {
       neural_model: 'Geometric 3D Voxel Clustering (Vercel Serverless Engine)',
       geometric_pipeline: '3D Voxel Connected Components + Morphometric Classifier',

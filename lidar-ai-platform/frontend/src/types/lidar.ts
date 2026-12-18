@@ -90,12 +90,23 @@ export type ObjectCategory =
   | 'Terrain Obstacle'
   | 'Ground';
 
+export type ObjectStatusTier = 'confirmed' | 'probable' | 'uncertain' | 'unknown';
+
+export interface SceneInsight {
+  type: string;
+  title: string;
+  description: string;
+  related_ids: string[];
+}
+
 export interface DetectedObject {
   id: string;
   dataset_id: string;
   category: ObjectCategory | string;
-  classification_method: 'neural_pointnet' | 'geometric_heuristic' | 'hybrid';
+  classification_method: 'neural_pointnet' | 'geometric_heuristic' | 'hybrid' | 'manual_user_classification';
   is_estimated: boolean;
+  status_tier?: ObjectStatusTier;
+  mean_rgb?: [number, number, number] | null;
   confidence: number;
   center: [number, number, number];
   dimensions: [number, number, number]; // width, depth, height
@@ -110,6 +121,10 @@ export interface ObjectDetectionResult {
   job_id: string;
   total_objects: number;
   category_counts: Record<string, number>;
+  scene_understanding?: {
+    total_insights: number;
+    insights: SceneInsight[];
+  };
   model_info: {
     neural_model: string;
     geometric_pipeline: string;
@@ -118,6 +133,45 @@ export interface ObjectDetectionResult {
   };
   objects: DetectedObject[];
   created_at: string;
+}
+
+export interface NaturalLanguageQueryResult {
+  parsed_query: {
+    raw_query: string;
+    categories: string[];
+    colors: string[];
+    min_size_m: number | null;
+    relations: string[];
+  };
+  matched_count: number;
+  matched_ids: string[];
+  warnings: string[];
+}
+
+export interface ModelRegistryStatus {
+  hardware: {
+    torch_available: boolean;
+    cuda_available: boolean;
+    device: string;
+    gpu_name: string | null;
+    vram_gb: number;
+    low_vram_6gb_optimization: boolean;
+    recommended_dtype: string;
+    free_disk_gb: number;
+  };
+  models: Array<{
+    id: string;
+    name: string;
+    modality: string;
+    status: string;
+    loaded: boolean;
+    vram_required_gb: number;
+    disk_required_gb: number;
+    device: string;
+    notes: string;
+    install_hint: string;
+  }>;
+  policy: string;
 }
 
 export interface TerrainGridData {

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 import json
 import shutil
 import uuid
@@ -23,12 +23,15 @@ from fastapi.responses import FileResponse, JSONResponse
 from sqlalchemy.orm import Session
 
 from .config import (
+    BASE_DIR,
     CORS_ORIGINS,
     EXPORTS_DIR,
     MAX_UPLOAD_BYTES,
     MESHES_DIR,
+    MODELS_DIR,
     SUPPORTED_EXTENSIONS,
     UPLOADS_DIR,
+    WEIGHTS_DIR,
 )
 from .database import Base, engine, get_db
 from .models import (
@@ -75,6 +78,13 @@ from .services.reports import (
     export_report_pdf,
 )
 from .services.terrain_analysis import run_terrain_analysis_pipeline
+from .services.scene_understanding import analyze_scene_relationships, filter_objects_by_query
+from .services.vision_2d import segment_and_detect_2d, track_sequential_frames
+
+import sys
+if str(BASE_DIR) not in sys.path:
+    sys.path.insert(0, str(BASE_DIR))
+from models.model_manager import list_model_registry  # noqa: E402
 
 try:
     import torch
@@ -447,34 +457,42 @@ def get_latest_object_detection(dataset_id: str, db: Session = Depends(get_db)):
     for o in objs:
         category_counts[o.category] = category_counts.get(o.category, 0) + 1
 
+    obj_list = [
+        {
+            "id": o.id,
+            "dataset_id": o.dataset_id,
+            "category": o.category,
+            "classification_method": o.classification_method,
+            "is_estimated": o.is_estimated,
+            "status_tier": (
+                "unknown"
+                if "Unknown" in o.category
+                else ("confirmed" if not o.is_estimated else ("probable" if o.confidence >= 0.78 else "uncertain"))
+            ),
+            "confidence": o.confidence,
+            "center": o.center,
+            "dimensions": o.dimensions,
+            "min_bounds": o.min_bounds,
+            "max_bounds": o.max_bounds,
+            "point_count": o.point_count,
+            "label_note": o.label_note,
+        }
+        for o in objs
+    ]
+
     return {
         "dataset_id": dataset_id,
         "job_id": objs[0].job_id,
         "total_objects": len(objs),
         "category_counts": category_counts,
+        "scene_understanding": analyze_scene_relationships(obj_list),
         "model_info": {
             "neural_model": "PointNetClusterClassifier (PyTorch)" if TORCH_AVAILABLE else "Unavailable",
             "geometric_pipeline": "Open3D RANSAC Ground Plane + DBSCAN 3D Clustering",
             "weights_loaded": any(o.classification_method == "hybrid" for o in objs),
             "note": "Stored detection results from SQLite.",
         },
-        "objects": [
-            {
-                "id": o.id,
-                "dataset_id": o.dataset_id,
-                "category": o.category,
-                "classification_method": o.classification_method,
-                "is_estimated": o.is_estimated,
-                "confidence": o.confidence,
-                "center": o.center,
-                "dimensions": o.dimensions,
-                "min_bounds": o.min_bounds,
-                "max_bounds": o.max_bounds,
-                "point_count": o.point_count,
-                "label_note": o.label_note,
-            }
-            for o in objs
-        ],
+        "objects": obj_list,
         "created_at": objs[0].created_at.isoformat(),
     }
 
@@ -1049,3 +1067,107 @@ async def scan_websocket(websocket: WebSocket, session_id: str):
                     db.close()
     except WebSocketDisconnect:
         stream_manager.disconnect(session_id, websocket)
+
+
+# ---------------------------------------------------------------------------
+# AI Model Management, Open-Vocabulary NL Search, Unknown Classification, 2D Vision & Tracking
+# ---------------------------------------------------------------------------
+@app.get("/api/models")
+def get_models_status():
+    return list_model_registry(MODELS_DIR, WEIGHTS_DIR)
+
+
+@app.post("/api/datasets/{dataset_id}/query")
+def query_detected_objects(
+    dataset_id: str,
+    payload: Dict[str, str],
+    db: Session = Depends(get_db),
+):
+    ds = db.query(Dataset).filter(Dataset.id == dataset_id).first()
+    if not ds:
+        raise HTTPException(status_code=404, detail="Dataset not found.")
+
+    query_text = (payload.get("query") or "").strip()
+    if not query_text:
+        raise HTTPException(status_code=400, detail="Query text is required.")
+
+    objs = db.query(DetectedObject).filter(DetectedObject.dataset_id == dataset_id).all()
+    if not objs:
+        raise HTTPException(
+            status_code=400,
+            detail="Run Object Detection on this dataset first before querying.",
+        )
+
+    obj_dicts = [
+        {
+            "id": o.id,
+            "category": o.category,
+            "confidence": o.confidence,
+            "center": o.center,
+            "dimensions": o.dimensions,
+            "min_bounds": o.min_bounds,
+            "max_bounds": o.max_bounds,
+            "status_tier": "unknown" if "Unknown" in o.category else ("confirmed" if not o.is_estimated else "probable"),
+            "mean_rgb": None,
+        }
+        for o in objs
+    ]
+    return filter_objects_by_query(obj_dicts, query_text, has_colors=ds.has_colors)
+
+
+@app.patch("/api/objects/{object_id}/classify")
+def classify_unknown_object(
+    object_id: str,
+    payload: Dict[str, str],
+    db: Session = Depends(get_db),
+):
+    obj = db.query(DetectedObject).filter(DetectedObject.id == object_id).first()
+    if not obj:
+        raise HTTPException(status_code=404, detail="Detected object not found.")
+    new_category = (payload.get("category") or "").strip()
+    if not new_category:
+        raise HTTPException(status_code=400, detail="Category name is required.")
+
+    obj.category = new_category
+    obj.classification_method = "manual_user_classification"
+    obj.is_estimated = False
+    obj.confidence = 1.0
+    obj.label_note = (payload.get("notes") or "Manually classified by user").strip()
+    db.commit()
+    db.refresh(obj)
+    return {
+        "id": obj.id,
+        "dataset_id": obj.dataset_id,
+        "category": obj.category,
+        "classification_method": obj.classification_method,
+        "is_estimated": obj.is_estimated,
+        "confidence": obj.confidence,
+        "label_note": obj.label_note,
+    }
+
+
+@app.post("/api/vision/segment")
+async def vision_segment_2d(
+    file: UploadFile = File(...),
+    prompts: str = Form("vehicle, tree, building, person, obstacle"),
+    confidence: float = Form(0.15),
+):
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Empty image file.")
+    prompt_list = [p.strip() for p in prompts.split(",") if p.strip()]
+    try:
+        return segment_and_detect_2d(raw, prompt_list, confidence_threshold=confidence)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=f"2D segmentation failed: {exc}")
+
+
+@app.post("/api/tracking/analyze")
+def analyze_object_tracking(payload: Dict[str, Any]):
+    frames = payload.get("frames")
+    if not isinstance(frames, list):
+        raise HTTPException(status_code=400, detail="Payload must include a 'frames' list.")
+    try:
+        return track_sequential_frames(frames)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
