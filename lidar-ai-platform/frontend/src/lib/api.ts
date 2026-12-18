@@ -9,7 +9,7 @@ import {
 } from '@/types/lidar';
 
 const DEFAULT_API_URL = (
-  process.env.NEXT_PUBLIC_API_URL || 'http://127.0.0.1:8000'
+  process.env.NEXT_PUBLIC_API_URL || ''
 ).replace(/\/+$/, '');
 
 export const STORAGE_API_URL_KEY = 'terrascan_api_url';
@@ -20,12 +20,22 @@ export function getApiBaseUrl(): string {
     if (saved && saved.trim()) {
       return saved.trim().replace(/\/+$/, '');
     }
+    if (DEFAULT_API_URL) return DEFAULT_API_URL;
+    if (
+      window.location.hostname === 'localhost' ||
+      window.location.hostname === '127.0.0.1'
+    ) {
+      return 'http://127.0.0.1:8000';
+    }
+    // On Vercel or any public host without NEXT_PUBLIC_API_URL, use built-in Next.js /api routes
+    return '';
   }
-  return DEFAULT_API_URL;
+  return DEFAULT_API_URL || 'http://127.0.0.1:8000';
 }
 
 export function getWsBaseUrl(): string {
   const apiUrl = getApiBaseUrl();
+  if (!apiUrl) return '';
   if (typeof window !== 'undefined') {
     const saved = window.localStorage.getItem(STORAGE_API_URL_KEY);
     if (saved && saved.trim()) {

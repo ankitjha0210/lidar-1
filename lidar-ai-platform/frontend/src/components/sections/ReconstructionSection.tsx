@@ -8,7 +8,7 @@ import {
   ReconstructionResult,
   ViewerSettings,
 } from '@/types/lidar';
-import { API_BASE_URL, api } from '@/lib/api';
+import { getApiBaseUrl, api } from '@/lib/api';
 import { PointCloudCanvas } from '@/components/viewer/PointCloudCanvas';
 
 interface ReconstructionSectionProps {
@@ -229,7 +229,7 @@ export function ReconstructionSection({
               </div>
 
               <a
-                href={`${API_BASE_URL}${result.mesh_url}`}
+                href={`${getApiBaseUrl()}${result.mesh_url}`}
                 className="mt-3 flex w-full items-center justify-center gap-2 rounded-lg bg-cyan-600 px-4 py-2 text-xs font-semibold text-white hover:bg-cyan-500"
               >
                 <Download className="h-4 w-4" />

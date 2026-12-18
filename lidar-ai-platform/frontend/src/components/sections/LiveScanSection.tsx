@@ -23,7 +23,7 @@ import {
   ScanSession,
   ViewerSettings,
 } from '@/types/lidar';
-import { API_BASE_URL, WS_BASE_URL, api } from '@/lib/api';
+import { getApiBaseUrl, getWsBaseUrl, api } from '@/lib/api';
 import { PointCloudCanvas } from '@/components/viewer/PointCloudCanvas';
 
 interface LiveScanSectionProps {
@@ -95,7 +95,8 @@ export function LiveScanSection({
 
   // WebSocket live stream subscription with auto-reconnection & cleanup
   useEffect(() => {
-    if (!activeSession) {
+    const wsUrl = getWsBaseUrl();
+    if (!activeSession || !wsUrl) {
       setWsConnected(false);
       return;
     }
@@ -106,7 +107,7 @@ export function LiveScanSection({
     const connect = () => {
       if (unmounted) return;
       try {
-        const ws = new WebSocket(`${WS_BASE_URL}/ws/scans/${activeSession.id}`);
+        const ws = new WebSocket(`${wsUrl}/ws/scans/${activeSession.id}`);
         wsRef.current = ws;
 
         ws.onopen = () => {
@@ -585,10 +586,10 @@ export function LiveScanSection({
                     <Cpu className="h-3.5 w-3.5" /> Sensor Stream Endpoints:
                   </p>
                   <p className="break-all">
-                    WS: {WS_BASE_URL}/ws/scans/{activeSession.id}
+                    WS: {getWsBaseUrl() ? `${getWsBaseUrl()}/ws/scans/${activeSession.id}` : 'N/A (REST-only in Vercel serverless; connect Python backend for WS)'}
                   </p>
                   <p className="mt-1 break-all">
-                    POST: {API_BASE_URL}/api/scans/{activeSession.id}/ingest
+                    POST: {getApiBaseUrl() || (typeof window !== 'undefined' ? window.location.origin : '')}/api/scans/{activeSession.id}/ingest
                   </p>
                   <p className="mt-1 text-slate-500">
                     Payload: {'{"points": [[x, y, z], ...]}'}
