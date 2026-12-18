@@ -124,11 +124,11 @@ function computeBBox(positions: number[]): BoundingBox3D {
   };
 }
 
-export function parsePointCloudInBrowser(
+export async function parsePointCloudInBrowser(
   filename: string,
   buffer: ArrayBuffer,
   maxStoredPoints = 200000
-): { cloud: BrowserCloud; originalPointCount: number } {
+): Promise<{ cloud: BrowserCloud; originalPointCount: number }> {
   const ext = '.' + (filename.split('.').pop()?.toLowerCase() || '');
   const bytes = new Uint8Array(buffer);
   const decoder = new TextDecoder('utf-8');
@@ -303,6 +303,57 @@ export function parsePointCloudInBrowser(
     return { cloud: { positions, colors: null, intensities: null }, originalPointCount: numPoints };
   }
 
+  if (ext === '.laz') {
+    if (bytes.length < 227 || decoder.decode(bytes.slice(0, 4)) !== 'LASF') {
+      throw new Error('Invalid LAZ file header.');
+    }
+    const view = new DataView(buffer);
+    const xScale = view.getFloat64(131, true);
+    const yScale = view.getFloat64(139, true);
+    const zScale = view.getFloat64(147, true);
+    const xOffset = view.getFloat64(155, true);
+    const yOffset = view.getFloat64(163, true);
+    const zOffset = view.getFloat64(171, true);
+
+    const { createLazPerf } = await import('laz-perf');
+    const lp = await createLazPerf({
+      locateFile: (p: string) => (p.endsWith('.wasm') ? '/laz-perf.wasm' : p),
+    });
+
+    const dataPtr = lp._malloc(bytes.length);
+    let pointPtr = 0;
+    const laszip = new lp.LASZip();
+    const positions: number[] = [];
+    let count = 0;
+
+    try {
+      lp.HEAPU8.set(bytes, dataPtr);
+      laszip.open(dataPtr, bytes.length);
+      count = laszip.getCount();
+      const pointLength = laszip.getPointLength();
+      pointPtr = lp._malloc(pointLength);
+
+      const step = Math.max(1, Math.floor(count / maxStoredPoints));
+      for (let i = 0; i < count; i++) {
+        laszip.getPoint(pointPtr);
+        if (i % step !== 0) continue;
+        const dv = new DataView(lp.HEAPU8.buffer, pointPtr, 12);
+        positions.push(
+          dv.getInt32(0, true) * xScale + xOffset,
+          dv.getInt32(4, true) * yScale + yOffset,
+          dv.getInt32(8, true) * zScale + zOffset
+        );
+      }
+    } finally {
+      if (pointPtr) lp._free(pointPtr);
+      lp._free(dataPtr);
+      laszip.delete();
+    }
+
+    if (positions.length === 0) throw new Error('LAZ file contains no readable points.');
+    return { cloud: { positions, colors: null, intensities: null }, originalPointCount: count };
+  }
+
   if (ext === '.pcd') {
     const text = decoder.decode(bytes);
     const dataIdx = text.indexOf('DATA ascii');
@@ -336,7 +387,7 @@ export async function saveBrowserDataset(
   customName?: string
 ): Promise<Dataset> {
   const buffer = await file.arrayBuffer();
-  const { cloud, originalPointCount } = parsePointCloudInBrowser(file.name, buffer);
+  const { cloud, originalPointCount } = await parsePointCloudInBrowser(file.name, buffer);
   const bbox = computeBBox(cloud.positions);
   const id = `local-${crypto.randomUUID()}`;
   const now = new Date().toISOString();
