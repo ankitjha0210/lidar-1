@@ -276,7 +276,13 @@ export function parsePointCloudBuffer(
     }
     const offsetToPoints = buffer.readUInt32LE(96);
     const recordLength = buffer.readUInt16LE(105);
-    const numPoints = buffer.readUInt32LE(107);
+    let numPoints = buffer.readUInt32LE(107);
+    if (numPoints === 0 && buffer.length >= 255) {
+      numPoints = Number(buffer.readBigUInt64LE(247));
+    }
+    if (numPoints === 0 && recordLength > 0 && buffer.length > offsetToPoints) {
+      numPoints = Math.floor((buffer.length - offsetToPoints) / recordLength);
+    }
     const xScale = buffer.readDoubleLE(131);
     const yScale = buffer.readDoubleLE(139);
     const zScale = buffer.readDoubleLE(147);

@@ -280,7 +280,14 @@ export async function parsePointCloudInBrowser(
     const view = new DataView(buffer);
     const offsetToPoints = view.getUint32(96, true);
     const recordLength = view.getUint16(105, true);
-    const numPoints = view.getUint32(107, true);
+    let numPoints = view.getUint32(107, true);
+    // LAS 1.4 stores 64-bit extended_number_of_point_records at byte 247 when legacy uint32 is 0
+    if (numPoints === 0 && bytes.length >= 255) {
+      numPoints = Number(view.getBigUint64(247, true));
+    }
+    if (numPoints === 0 && recordLength > 0 && bytes.length > offsetToPoints) {
+      numPoints = Math.floor((bytes.length - offsetToPoints) / recordLength);
+    }
     const xScale = view.getFloat64(131, true);
     const yScale = view.getFloat64(139, true);
     const zScale = view.getFloat64(147, true);
